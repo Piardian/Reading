@@ -1,0 +1,16 @@
+{
+  "updated_at_utc_ms": 1796917046659,
+  "project": "READ\u0130NG",
+  "mt5_reading_connected": true,
+  "historical_backfill_complete": false,
+  "forward_collection_active": true,
+  "reading_integration_verified": true,
+  "shadow_only": true,
+  "source": "MT5_METAQUOTES_DEMO",
+  "target_terminal": "C:\\Program Files\\MetaTrader 5\\terminal64.exe",
+  "remaining_blockers": [
+    "Full historical date scope and broker-session missing-interval audit pending",
+    "Timestamp provenance remains marked not end-to-end validated",
+    "AUDNZD quote remains stale/clock-unvalidated"
+  ]
+}

@@ -12,18 +12,26 @@ export interface DistanceInfo {
 }
 
 const CRYPTO_PREFIXES = [
-  'BTC', 'ETH', 'LTC', 'SOL',
+  'BTC', 'ETH', 'LTC', 'SOL', 'BNB',
   'SUI', 'AVAX', 'NEAR', 'APT', 'SEI', 'ARB', 'OP',
   'XRP', 'ADA', 'DASH', 'BCH', 'LINK', 'DOT',
   'FET', 'RENDER', 'TAO', 'VIRTUAL', 'WLD', 'ARKM', 'IO',
   'UNI', 'AAVE', 'PENDLE', 'INJ', 'CHZ', 'RVN', 'GALA', 'SAND',
   'DOGE', 'PEPE', 'SHIB', 'WIF', 'BONK', 'FLOKI', 'PENGU',
+  'ZEC', 'ENA', 'TRX', 'HBAR', 'ONDO', 'FIL', 'ZRO', 'ICP',
+  'POL', 'CAKE', 'STRK', 'RAY', 'BLUR', 'TIA', 'CRV', 'ALGO',
+  'ATOM', 'MANA', 'AXS', 'DYDX', 'JTO', 'PYTH', 'JUP', 'RUNE',
+  'KAVA', 'HYPE', 'XLM', 'PUMP', 'TRUMP', 'ASTER', 'WLFI', 'LDO',
+  'ORDI',
 ] as const;
 
-const MICRO_PRICE_CRYPTO_PREFIXES = ['PEPE', 'SHIB', 'BONK', 'FLOKI'] as const;
+const MICRO_PRICE_CRYPTO_PREFIXES = ['PEPE', 'SHIB', 'BONK', 'FLOKI', 'PUMP', 'BLUR'] as const;
 const SUB_DOLLAR_CRYPTO_PREFIXES = [
   'DOGE', 'CHZ', 'RVN', 'GALA', 'SAND', 'PENGU', 'ADA', 'XRP',
   'SEI', 'ARB', 'OP', 'FET', 'WLD', 'ARKM', 'IO', 'VIRTUAL', 'WIF',
+  'KAVA', 'STRK', 'WLFI', 'PYTH', 'HBAR', 'MANA', 'DYDX', 'POL',
+  'ALGO', 'ENA', 'XLM', 'CRV', 'JTO', 'LDO', 'JUP', 'ONDO',
+  'TRX', 'TIA', 'ASTER', 'FIL', 'RUNE', 'AXS', 'TRUMP',
 ] as const;
 
 export function detectAssetClass(symbol: string): AssetClass {

@@ -1,10 +1,20 @@
 """Frozen shadow risk policy. USD figures are R-scaled model amounts, not lot sizing."""
 import math
 POLICY={'version':'SHADOW_100USD_HALF_1R_BE_LIQUIDITY_V1','risk_usd':100.,'partial_at_r':1.,
-    'partial_fraction':.5,'move_remaining_to_entry':True,'minimum_target_rr':2.,'require_liquidity_target':True}
+    'partial_fraction':.5,'move_remaining_to_entry':True,'minimum_target_rr':3.,'require_liquidity_target':True}
+
+def validate_policy(policy):
+    if not isinstance(policy, dict):
+        return False
+    base_keys = {'version', 'risk_usd', 'partial_at_r', 'partial_fraction', 'move_remaining_to_entry', 'require_liquidity_target'}
+    if any(policy.get(k) != POLICY[k] for k in base_keys):
+        return False
+    min_rr = policy.get('minimum_target_rr')
+    return isinstance(min_rr, (int, float)) and not isinstance(min_rr, bool) and math.isfinite(min_rr) and min_rr >= 2.0
 
 def management_plan(setup,entry,policy):
-    if policy!=POLICY:raise ValueError('UNSUPPORTED_MANAGEMENT_POLICY')
+    if not validate_policy(policy):raise ValueError('UNSUPPORTED_MANAGEMENT_POLICY')
+    min_rr=float(policy['minimum_target_rr'])
     plan=setup.get('plan') or {};target=(plan.get('tp2') or {}).get('price');magnet=plan.get('resolvedLiquidityMagnet') or {}
     constraint=plan.get('targetConstraint');stop=setup.get('stop');sign=1 if setup.get('direction')=='long' else -1
     if constraint not in {'LIQUIDITY','OBSTACLE'}:
@@ -21,6 +31,7 @@ def management_plan(setup,entry,policy):
         if sign*(pool-target)<-max(1e-10*abs(target),1e-12):raise ValueError('TP2_NOT_AT_FROZEN_LIQUIDITY_POOL')
         if magnet.get('type')!=('EQH' if sign==1 else 'EQL'):raise ValueError('WRONG_DIRECTION_LIQUIDITY_POOL')
     risk=sign*(entry-stop);reward=sign*(target-entry)
-    if risk<=0 or reward<=0 or reward/risk<2.-1e-12:raise ValueError('ACTUAL_ENTRY_RR_BELOW_2')
-    return {**POLICY,'entry':entry,'initial_stop':stop,'risk_distance':risk,'tp1':entry+sign*risk,
+    if risk<=0 or reward<=0 or reward/risk<min_rr-1e-12:
+        raise ValueError('ACTUAL_ENTRY_RR_BELOW_2' if abs(min_rr-2.0)<1e-9 else 'ACTUAL_ENTRY_RR_BELOW_MIN')
+    return {**policy,'entry':entry,'initial_stop':stop,'risk_distance':risk,'tp1':entry+sign*risk,
         'tp2':target,'target_rr':reward/risk,'liquidity_pool':dict(magnet) if magnet else {'type':'OBSTACLE','priceLevel':target},'scope':'R_SCALED_USD_SHADOW_NOT_BROKER_POSITION_SIZE'}

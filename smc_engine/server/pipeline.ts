@@ -1215,6 +1215,10 @@ export function shouldAllowTrendContinuationPD(
   pd1H?: PremiumDiscountState,
   context?: TrendContinuationContext
 ): boolean {
+  if (process.env.READING_ALLOW_TREND_CONTINUATION_PD === 'false') {
+    return false;
+  }
+
   // 1. Exhaustion & Immediate Opposing Wall Veto
   if (context?.isExhaustionSweep) return false;
   if (context?.opposingObstacle?.hasObstacle && context.opposingObstacle.distancePips <= 15) {

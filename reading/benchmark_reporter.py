@@ -20,12 +20,37 @@ def load_json_list(path):
     return data
 
 
+def _estimate_reading_cost_r(trade):
+    pragma_root = r"C:\Users\piard\Desktop\PragmaProject"
+    if pragma_root not in sys.path:
+        sys.path.insert(0, pragma_root)
+    try:
+        from pragma.net_cost_model import estimate_trade_cost_r
+        est = estimate_trade_cost_r(
+            symbol=str(trade.get("symbol", "")),
+            entry_price=trade.get("entry"),
+            risk_distance=trade.get("risk"),
+            entry_time=trade.get("opened_ms"),
+            exit_time=trade.get("closed_ms"),
+        )
+        return est.total_cost_r
+    except Exception:
+        return 0.12
+
+
 def arm_metrics(records):
     trades={}
     for record in records:
         t=record.get('shadow_ledger_trade')
         if t:trades[t['id']]=t
-    summary=summarize_records(list(trades.values()))
+    t_list = list(trades.values())
+    summary=summarize_records(t_list)
+    closed_trades = [t for t in t_list if str(t.get('state','')).upper() == 'CLOSED']
+    cost_r = round(sum(_estimate_reading_cost_r(t) for t in closed_trades), 4)
+    net_r = round(float(summary.get('gross_r', 0.0)) - cost_r, 4)
+    summary['cost_r'] = cost_r
+    summary['net_r'] = net_r
+    summary['net_usd'] = round(net_r * 100.0, 2)
     loss=abs(summary['gross_loss_r'])
     summary['gross_profit_factor']=summary['gross_profit_r']/loss if loss else None
     summary['setups']=len(records)
@@ -60,7 +85,8 @@ def generate_report():
     lines += [f'- {reason}: {count}' for reason,count in diagnostics.most_common()]
     REPORT_MD_FILE.write_text('\n'.join(lines)+'\n',encoding='utf-8')
     result={'total_records':len(records),'unique_setups':unique,'arms':metrics,
-            'net_r':None,'net_usd':None,'diagnoses':dict(diagnostics)}
+            'cost_model':'CRYPTO=Binance Futures | FX/COMMODITY/INDEX=The5ers MT5',
+            'net_r':a.get('net_r', 0.0),'net_usd':a.get('net_usd', 0.0),'diagnoses':dict(diagnostics)}
     (BENCH_DIR/'performance_summary.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
     if sys.platform=='win32':sys.stdout.reconfigure(encoding='utf-8')
     print('\n'.join(lines))

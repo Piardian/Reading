@@ -5,7 +5,7 @@ import sqlite3
 import time
 import math
 from reading_telegram import connect
-from trade_management import management_plan,POLICY
+from trade_management import management_plan,POLICY,validate_policy
 
 def summarize_records(values):
     closed=[v for v in values if v['state']=='CLOSED']
@@ -16,6 +16,8 @@ def summarize_records(values):
     return {'total':len(values),'open':sum(v['state']=='OPEN' for v in values),'closed':len(closed),
         'tp':sum(v.get('outcome')=='TP' for v in closed),'sl':sum(v.get('outcome')=='SL' for v in closed),
         'be':sum(v.get('outcome')=='BE' for v in closed),'unresolved':sum(v['state']=='UNRESOLVED' for v in values),
+        'unresolved_with_tp1':sum(v['state']=='UNRESOLVED' and bool(v.get('tp1_done')) for v in values),
+        'unresolved_banked_r':sum(v.get('realized_r',0) for v in values if v['state']=='UNRESOLVED'),
         'gross_r':gross,'gross_profit_r':sum(max(v['gross_r'],0) for v in closed if v.get('gross_r') is not None),
         'gross_loss_r':sum(min(v['gross_r'],0) for v in closed if v.get('gross_r') is not None),
         'tp1_hits':sum(bool(v.get('tp1_done')) for v in values),'partial_realized_r_not_closed':partial,
@@ -23,12 +25,16 @@ def summarize_records(values):
         'realized_model_gross_usd':usd_closed+usd_partial,'usd_unavailable_records':sum(not bool(v.get('management')) for v in values),
         'commission':None,'slippage':None,'net_pnl':None,'broker_verified':False}
 
+from quote_evidence_store import QuoteEvidenceStore
+
 class ShadowLedger:
-    def __init__(self,runtime,notifier,management=None,max_quote_gap_ms=60000):
+    def __init__(self,runtime,notifier,management=None,max_quote_gap_ms=60000,portfolio_limits=None,crypto_symbols=None):
         self.path=runtime/'reading_shadow.sqlite3';self.notifier=notifier
         self.max_quote_gap_ms=max_quote_gap_ms
-        if management is not None and management!=POLICY:raise ValueError('UNSUPPORTED_MANAGEMENT_POLICY')
+        if management is not None and not validate_policy(management):raise ValueError('UNSUPPORTED_MANAGEMENT_POLICY')
         self.management=management;self.policy_since=0
+        self.portfolio_limits=dict(portfolio_limits) if portfolio_limits else None
+        self.crypto_symbols=set(crypto_symbols or ())
         with connect(self.path) as c:
             c.execute('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT)')
             c.execute('INSERT OR IGNORE INTO meta VALUES(?,?)',('created_ms',str(time.time_ns()//1000000)))
@@ -39,6 +45,9 @@ class ShadowLedger:
             c.execute('CREATE TABLE IF NOT EXISTS trades(id TEXT PRIMARY KEY,symbol TEXT,state TEXT,data TEXT)')
         self.open={r['id']:json.loads(r['data']) for r in self.read_all() if r['state']=='OPEN'}
         self.last_saved={};self.last_recovery=0
+        self.arm_name=runtime.name if runtime.parent.name=='arms' else 'A'
+        self.run_id='shadow_runtime'
+        self.evidence_store=QuoteEvidenceStore(runtime/'evidence_quotes')
     def read_all(self):
         with connect(self.path) as c:return c.execute('SELECT * FROM trades').fetchall()
     def summary(self):
@@ -66,6 +75,8 @@ class ShadowLedger:
                     except ValueError:continue
                     t.update(management=m,target=m['tp2'],initial_stop=t['stop'],tp1=m['tp1'],
                         remaining_fraction=1.,realized_r=0.,tp1_done=False)
+                if self.portfolio_limits and not self._portfolio_allows(tracker.symbol,t['direction']):
+                    continue
                 with connect(self.path) as c:
                     inserted=c.execute('INSERT OR IGNORE INTO trades VALUES(?,?,?,?)',(tid,tracker.symbol,'OPEN',json.dumps(t))).rowcount
                 if inserted:self.open[tid]=t
@@ -73,6 +84,21 @@ class ShadowLedger:
         for t in self.open.values():
             key='reading-open-'+t['id']
             if not self.notifier.has(key):self.notifier.enqueue(key,self.message(t,False))
+
+    def _portfolio_allows(self,symbol,direction):
+        lim=self.portfolio_limits
+        if not lim:return True
+        max_tot=lim.get('max_total_open')
+        if max_tot is not None and len(self.open)>=max_tot:return False
+        max_active=lim.get('max_active_risk')
+        if max_active is not None:
+            active=sum(1 for ot in self.open.values() if not ot.get('tp1_done'))
+            if active>=max_active:return False
+        max_c_dir=lim.get('max_crypto_same_direction')
+        if max_c_dir is not None and symbol in self.crypto_symbols:
+            same_dir=sum(1 for ot in self.open.values() if ot['symbol'] in self.crypto_symbols and ot['direction']==direction)
+            if same_dir>=max_c_dir:return False
+        return True
     def quote(self,symbol,event,now):
         received=event.get('received_utc_ms',0);q=event.get('data',{})
         if not 0<=now-received<=2000:return
@@ -82,7 +108,13 @@ class ShadowLedger:
         for tid,t in list(self.open.items()):
             if t['symbol']!=symbol or received<=t['last_quote_ms'] or received<t['opened_ms']:continue
             if received-t['last_quote_ms']>self.max_quote_gap_ms:
+                self.evidence_store.log_event('DATA_GAP_START',t['id'],t['last_quote_ms'],{'symbol':symbol,'gap_ms':received-t['last_quote_ms']})
                 self.finish(t,'UNRESOLVED','DATA_GAP',None,now);continue
+            self.evidence_store.record_quote(
+                trade_id=t['id'],setup_id=t.get('setup_id',''),arm=self.arm_name,run_id=self.run_id,
+                capture_session_id='shadow_ledger',utc_ms=received,symbol=symbol,
+                venue=event.get('kind','unknown'),bid=bid,ask=ask,quote_seq=q.get('seq'),
+                freshness_ms=max(0,now-received))
             t['last_quote_ms']=received
             price=bid if t['direction']=='long' else ask
             stop=price<=t['stop'] if t['direction']=='long' else price>=t['stop']
@@ -104,7 +136,9 @@ class ShadowLedger:
         self.notifier.enqueue('reading-partial-'+t['id'],self.partial_message(t))
     def advance(self,now):
         for t in list(self.open.values()):
-            if now-t['last_quote_ms']>self.max_quote_gap_ms:self.finish(t,'UNRESOLVED','DATA_GAP',None,now)
+            if now-t['last_quote_ms']>self.max_quote_gap_ms:
+                self.evidence_store.log_event('DATA_GAP_START',t['id'],t['last_quote_ms'],{'symbol':t['symbol'],'gap_ms':now-t['last_quote_ms']})
+                self.finish(t,'UNRESOLVED','DATA_GAP',None,now)
         # Recover close notifications after a restart without duplicate sends.
         if now-self.last_recovery>=5000:
             for row in self.read_all():
@@ -120,6 +154,7 @@ class ShadowLedger:
             t['gross_r']=t.get('realized_r',0)+t.get('remaining_fraction',1)*leg
             if t.get('management'):t['model_gross_usd']=t['gross_r']*t['management']['risk_usd']
         self.save(t);self.open.pop(t['id'],None)
+        self.evidence_store.rotate_and_archive(t['id'],is_closed=(state=='CLOSED'),arm=self.arm_name,run_id=self.run_id,now_ms=now)
         self.notifier.enqueue('reading-close-'+t['id'],self.message(t,True))
     def message(self,t,closed):
         s=self.summary();header='READING — GÖLGE İŞLEM '+('SONUÇ' if closed else 'AÇILIŞ')

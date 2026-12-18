@@ -1,30 +1,39 @@
-"""Explicit, bounded The5ers winter clock policy. No historical DST guesses."""
-from datetime import datetime,timezone
+"""Timestamp handling for the MetaTrader5 Python API.
+
+The Python API returns epoch timestamps for ``copy_rates*``/``copy_ticks*``.
+They are preserved as UTC epoch values; no broker offset is applied a second
+time. Raw values and retrieval time remain in the caller's provenance fields.
+"""
+from datetime import timezone
 import math
 
-WINTER_START=int(datetime(2026,11,2,tzinfo=timezone.utc).timestamp()*1000)
-WINTER_END=int(datetime(2027,3,1,tzinfo=timezone.utc).timestamp()*1000)
-POLICY='THE5ERS_WINTER_2026_UTC_PLUS_2_OBSERVED_AND_DOCUMENTED'
-SOURCE='https://the5ers.com/faqs/market-trading-hours/'
+# Compatibility names retained for older callers; no seasonal window is used.
+WINTER_START=0
+WINTER_END=2**63-1
+
+POLICY='MT5_PYTHON_EPOCH_UTC_NO_SECOND_OFFSET'
+SOURCE='MetaQuotes-Demo MT5 Python API epoch timestamp'
 
 def quote_clock_offset(raw_ms,received_ms):
     if not isinstance(raw_ms,(int,float)) or not math.isfinite(raw_ms):return None
-    if WINTER_START<=received_ms<WINTER_END and -2000<=received_ms-(raw_ms-7200000)<=2000:
-        return 7200000
+    # The API epoch is already UTC. A non-zero correction would double-adjust
+    # a valid API timestamp and is therefore never returned.
+    if -15000 <= received_ms-raw_ms <= 15000:
+        return 0
     return None
 
 def normalize_closed_rates(raw,interval_ms,offset_ms,now_ms):
-    """Drop bars before the documented common winter window, never shift summer history."""
+    """Validate completed API bars while preserving their UTC epoch."""
     out=[]
     for row in raw:
-        stamp=int(row['time'])*1000-offset_ms
-        if stamp<WINTER_START or stamp>=WINTER_END:continue
+        broker_stamp=int(row['time'])*1000
+        stamp=broker_stamp-offset_ms
         if stamp+interval_ms>now_ms:continue
-        bar={'timestamp':stamp,**{k:float(row[k]) for k in ['open','high','low','close']}}
+        bar={'timestamp':stamp,'broker_timestamp':broker_stamp,**{k:float(row[k]) for k in ['open','high','low','close']}}
         if not all(math.isfinite(v) for v in bar.values()):raise ValueError('NON_FINITE_CANDLE')
         if not 0<bar['low']<=min(bar['open'],bar['close'])<=max(bar['open'],bar['close'])<=bar['high']:
             raise ValueError('INVALID_CANDLE_OHLC')
         if out and stamp<=out[-1]['timestamp']:raise ValueError('CANDLE_ORDER_INVALID')
         out.append(bar)
-    if len(out)<15:raise ValueError('INSUFFICIENT_CLOSED_WINTER_CANDLES')
+    if len(out)<15:raise ValueError('INSUFFICIENT_CLOSED_BROKER_CANDLES')
     return out[-500:]

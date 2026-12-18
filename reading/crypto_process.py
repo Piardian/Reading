@@ -6,12 +6,21 @@ import time
 import json
 from crypto_live import CryptoLive,atomic
 
-def collect(symbols,runtime,output,stop):
+def collect(symbols,runtime,output,stop,analysis_symbols=None):
     live=CryptoLive(symbols,runtime);live.start();last_health=0
     parent=mp.parent_process();pending=[];last_emit=time.monotonic();batches=0
+    analysis_symbols=set(analysis_symbols) if analysis_symbols is not None else None
+    source_events=forwarded_events=filtered_events=0
     try:
         while not stop.is_set() and (parent is None or parent.is_alive()):
-            pending.extend(live.poll())
+            observed=live.poll()
+            source_events+=len(observed)
+            if analysis_symbols is None:
+                pending.extend(observed)
+            else:
+                selected=[e for e in observed if e.get('kind')=='reset' or e.get('symbol') in analysis_symbols]
+                forwarded_events+=len(selected);filtered_events+=len(observed)-len(selected)
+                pending.extend(selected)
             if len(pending)>=2000 or time.monotonic()-last_emit>=.1:
                 for i in range(0,len(pending),2000):
                     while not stop.is_set():
@@ -22,7 +31,10 @@ def collect(symbols,runtime,output,stop):
             now=time.time()
             if now-last_health>=.5:
                 h=live.health();h.update(collector_pid=mp.current_process().pid,transport='BOUNDED_MULTIPROCESS_BATCH_QUEUE',ipc_batches=batches,
-                    ipc_queue_batches=output.qsize(),source_pending_events=live.events.qsize())
+                    ipc_queue_batches=output.qsize(),source_pending_events=live.events.qsize(),
+                    source_events_polled=source_events,analysis_events_forwarded=forwarded_events,
+                    non_analysis_events_filtered=filtered_events,
+                    analysis_symbols=sorted(analysis_symbols) if analysis_symbols is not None else 'ALL')
                 atomic(Path(runtime)/'crypto_collector_status.json',h);last_health=now
                 if h.get('connection')=='STOPPED':return
             stop.wait(.02)
@@ -30,12 +42,12 @@ def collect(symbols,runtime,output,stop):
         live.close();output.cancel_join_thread()
 
 class CryptoProcess:
-    def __init__(self,symbols,runtime):
-        self.symbols=symbols;self.runtime=Path(runtime);ctx=mp.get_context('spawn')
+    def __init__(self,symbols,runtime,analysis_symbols=None):
+        self.symbols=symbols;self.analysis_symbols=None if analysis_symbols is None else sorted(set(analysis_symbols));self.runtime=Path(runtime);ctx=mp.get_context('spawn')
         self.events=ctx.Queue(maxsize=64);self.stop=ctx.Event();self.process=None;self.started_ms=0
     def start(self):
         self.started_ms=time.time_ns()//1000000
-        self.process=mp.get_context('spawn').Process(target=collect,args=(self.symbols,self.runtime,self.events,self.stop),
+        self.process=mp.get_context('spawn').Process(target=collect,args=(self.symbols,self.runtime,self.events,self.stop,self.analysis_symbols),
             name='ReadingCryptoCollector',daemon=True);self.process.start()
     def poll(self):
         result=[]

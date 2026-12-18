@@ -20,22 +20,38 @@ class EntryTracker:
         self.root=Path(runtime);self.root.mkdir(parents=True,exist_ok=True)
         self.config={**DEFAULTS,**(config or {})}
         path=self.root/'entry_state.json'
-        self.state=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'schema':1,'setups':{},'last_quote_received_ms':None}
-        self.state.setdefault('quote_rejections',{})
+        loaded=None
+        if path.exists():
+            try:
+                loaded=json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError, json.JSONDecodeError):
+                loaded=None
+        if isinstance(loaded, dict):
+            self.state=loaded
+            self.state.setdefault('quote_rejections',{})
+            self._last_saved_payload=json.dumps(self.state,ensure_ascii=False,indent=2)
+        else:
+            self.state={'schema':1,'setups':{},'last_quote_received_ms':None,'quote_rejections':{}}
+            self._last_saved_payload=None
         self.context=None
 
-    def save(self):
+    def save(self, force=False):
+        payload=json.dumps(self.state,ensure_ascii=False,indent=2)
+        if not force and payload==self._last_saved_payload:
+            return
         p=self.root/'entry_state.json';tmp=p.with_suffix('.tmp')
         try:
-            tmp.write_text(json.dumps(self.state,ensure_ascii=False,indent=2),encoding='utf-8')
+            tmp.write_text(payload,encoding='utf-8')
             for attempt in range(12):
                 try:
                     os.replace(tmp,p)
+                    self._last_saved_payload=payload
                     return
                 except (PermissionError,OSError):
                     time.sleep(.02*(attempt+1))
-            p.write_text(json.dumps(self.state,ensure_ascii=False,indent=2),encoding='utf-8')
+            p.write_text(payload,encoding='utf-8')
             tmp.unlink(missing_ok=True)
+            self._last_saved_payload=payload
         except Exception:
             pass
 
@@ -218,7 +234,7 @@ class EntryTracker:
             if self.config.get('management'):
                 try:s['management']=management_plan(s,execution,self.config['management'])
                 except ValueError as e:
-                    if str(e)=='ACTUAL_ENTRY_RR_BELOW_2' and entry_range and not (execution<=entry_range['high'] if long else execution>=entry_range['low']):
+                    if str(e).startswith('ACTUAL_ENTRY_RR_BELOW_') and entry_range and not (execution<=entry_range['high'] if long else execution>=entry_range['low']):
                         self.transition(s,'REJECTED',now,str(e));continue
                     self.transition(s,'REJECTED',now,str(e));continue
                 s['target']=s['management']['tp2']

@@ -117,7 +117,16 @@ def run(seconds=0):
         'D': {'response_timeout_ms': 600000, 'apply_macro_gate': False, 'desc': 'Kombine Serbest (Makro Kapalı + 600s / 10dk)'},
     }
     forex_symbols=config.get('forex_symbols',[])
-    crypto_symbols=config.get('crypto_symbols',{})
+    crypto_capture_symbols=config.get('crypto_symbols',{})
+    configured_crypto_analysis=config.get('crypto_analysis_symbols')
+    if configured_crypto_analysis is None:
+        crypto_analysis_names=list(crypto_capture_symbols)
+    else:
+        crypto_analysis_names=list(dict.fromkeys(configured_crypto_analysis))
+        unknown_crypto=set(crypto_analysis_names)-set(crypto_capture_symbols)
+        if unknown_crypto:raise ValueError(f'Unknown crypto analysis symbols: {sorted(unknown_crypto)}')
+        if not crypto_analysis_names:raise ValueError('crypto_analysis_symbols cannot be empty')
+    crypto_symbols={s:crypto_capture_symbols[s] for s in crypto_analysis_names}
 
     arms_gold = {}
     arms_forex = {}
@@ -136,10 +145,10 @@ def run(seconds=0):
 
     forex_trackers={s:EntryTracker(RUNTIME/'forex'/s,config=t_cfg,symbol=s) for s in forex_symbols}
     crypto_controls={s:EntryTracker(RUNTIME/'crypto_control'/s,config=t_cfg,symbol=s) for s in crypto_symbols}
-    crypto_live=CryptoProcess(crypto_symbols,RUNTIME) if crypto_symbols else None
+    crypto_live=CryptoProcess(crypto_capture_symbols,RUNTIME,analysis_symbols=crypto_symbols) if crypto_capture_symbols else None
     crypto_tape=CryptoFeed(crypto_symbols)
     notifier=ReadingTelegram(RUNTIME,Path(config['begonya_source'])/'smc_engine/.env',config.get('telegram_enabled',False))
-    shadow_arms=ShadowArms(RUNTIME,notifier,management=management)
+    shadow_arms=ShadowArms(RUNTIME,notifier,management=management,portfolio_limits=config.get('portfolio_limits'),crypto_symbols=crypto_symbols.keys())
     shadow_ledger=shadow_arms.ledgers['A']
     benchmark_recorder=BenchmarkRecorder(RUNTIME,ROOT)
     selected_feed=config.get('futures_feed','ninjatrader')
@@ -155,6 +164,8 @@ def run(seconds=0):
     started=time.time();child=None;child_log=None;candle_child=None;candle_log=None;last_evidence=0;errors=[]
     status={'state':'STARTING','pid':os.getpid(),'started_utc_ms':int(started*1000),
             'trade_management':management,
+            'allow_trend_continuation_pd':config.get('allow_trend_continuation_pd',True),
+            'portfolio_limits':config.get('portfolio_limits'),
             'order_routing':False,'telegram_enabled':config.get('telegram_enabled',False),'provider_calls_enabled':False,
             'mode':'READ_ONLY_SHADOW','source_project':'BEGONYA','source_recorder':config['recorder_data']}
     try:
@@ -186,6 +197,8 @@ def run(seconds=0):
                   'automatic_patterns_protocol':PATTERN_PROTOCOL,
                   'automatic_entry_settings':{**DEFAULTS,'require_patterns':True},
                   'crypto_data_protocol':{'market':'BINANCE_SPOT','aliases':crypto_symbols,
+                    'analysis_universe':list(crypto_symbols),'raw_capture_universe':list(crypto_capture_symbols),
+                    'raw_capture_preserved_for_all_symbols':True,
                     'closed_candle_intervals':['1m','15m','1h','4h'],'book':'TOP_20_AGGREGATED_PRICE_LEVELS_NOT_MBO',
                     'pattern_cache_max_ms':500,'liquidity_pull_settle_ms':500,'wall_min_base_units':WALL_MIN_UNITS,
                     'macro_policy':'EXISTING_BEGONYA_GATE_UNCHANGED_NO_NEUTRAL_SUBSTITUTION'},
@@ -272,7 +285,8 @@ def run(seconds=0):
                     'entry':w.advance(now),'control_entry':crypto_controls[s].advance(now)} for s,w in crypto_trackers.items()}
                 write_json(RUNTIME/'crypto_status.json',{'updated_utc_ms':now,'symbols':crypto_state,'feed_health':crypto_health,
                     'flow':'MACRO_THEN_SMC_THEN_READING','order_routing':False})
-                status['crypto']={'symbols':crypto_symbols,'connection':crypto_health.get('connection'),
+                status['crypto']={'symbols':crypto_symbols,'analysis_universe':list(crypto_symbols),
+                    'raw_capture_symbols':len(crypto_capture_symbols),'connection':crypto_health.get('connection'),
                     'feed_errors':crypto_health.get('errors'),'entry_rule':'AUTOMATIC_PATTERNS_V1','order_routing':False}
                 if crypto_live and (crypto_health.get('connection')!='CONNECTED' or now-crypto_health.get('updated_utc_ms',0)>10000):
                     loop_errors.append('CRYPTO_SOURCE_NOT_CONNECTED_OR_NOT_FRESH')
@@ -364,7 +378,7 @@ def run(seconds=0):
                     status['telegram']['outbox'].get('FAILED',0) or status['telegram']['outbox'].get('UNKNOWN',0)):
                     loop_errors.append('READING_TELEGRAM_DELIVERY_NOT_CONFIRMED')
                 status['automatic_gold_entry']=gold_pattern_tracker.advance(now)
-                if now-last_save>=1000:
+                if now-last_save>=5000:
                     tracker.save();last_save=now
                     for arm_id in ARMS:
                         arms_gold[arm_id].save()

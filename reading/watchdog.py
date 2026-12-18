@@ -84,6 +84,8 @@ def main():
                     [sys.executable, str(HERE / 'manage.py'), 'start'],
                     capture_output=True,
                     text=True,
+                    encoding='utf-8',
+                    errors='replace',
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                 )
                 log(f"Restart attempt finished: {res.stdout.strip()} {res.stderr.strip()}")
